@@ -4,7 +4,7 @@
 //   The original packed-vector needs ~2000 LUTs for mux trees, which far
 //   exceeds the fabric capacity.  IHP_SRAM holds 1024x32 bits; only bit-0
 //   of each word is used for the brick-present flag.
-//   BrickPresent is wired directly from SRAM DOUT0: the SRAM output register
+//   brick_present is wired directly from SRAM DOUT0: the SRAM output register
 //   provides the same 1-cycle latency as the original FF assignment.
 
 `default_nettype none
@@ -12,167 +12,97 @@
 /////////////////////////////////////////////////////////////////
 module breakout_playfield (
     input clk,
-    input [9:0] CounterX,
-    ballX,
-    PaddleX,
-    input [8:0] CounterY,
-    ballY,
+    input rst_ni,
+    input [9:0] counter_x,
+    ball_x,
+    paddle_x,
+    input [8:0] counter_y,
+    ball_y,
 
-    output reg DrawBall,
-    DrawBorder,
-    DrawPaddle,
-    output DrawBrick,
+    output reg draw_ball,
+    draw_border,
+    draw_paddle,
+    output draw_brick,
 
-    input  BrickHit_now,
-    RestoreBrickwall,
-    output BrickHit_acq
+    input  brick_hit_now,
+    restore_brickwall,
+    output brick_hit_acq
 );
 
-    parameter hDrawArea = 640;
-    parameter vDrawArea = 480;
+    parameter H_DRAW_AREA = 640;
+    parameter V_DRAW_AREA = 480;
     parameter PADDLE_WIDTH = 65;  // pixels; keep even so ball centre-aligns naturally
 
+    parameter BRICK_X_START = 16;  // left edge of brick grid (px from screen left)
+    parameter BRICK_Y_START = 48;  // top edge of brick grid (px from screen top)
+    parameter BRICK_COLS = 19;  // number of brick columns (32 px wide each)
+    parameter BRICK_ROWS = 7;  // number of brick rows (16 px tall each)
+    parameter BRICK_BOTTOM_LIMIT = V_DRAW_AREA / 2;  // bricks must not extend below this Y
+
     always @(posedge clk)
-        DrawBall   <= (CounterX>=ballX) && (CounterX<ballX+10'd16) && (CounterY>=ballY) && (CounterY<ballY+9'd16);
+        draw_ball   <= (counter_x>=ball_x) && (counter_x<ball_x+10'd16) && (counter_y>=ball_y) && (counter_y<ball_y+9'd16);
     always @(posedge clk)
-        DrawBorder <= (CounterX[9:2]==0) || (CounterX[9:2]==hDrawArea/4-1) || (CounterY[8:2]==0) || (CounterY[8:2]==vDrawArea/4-1);
+        draw_border <= (counter_x[9:2]==0) || (counter_x[9:2]==H_DRAW_AREA/4-1) || (counter_y[8:2]==0) || (counter_y[8:2]==V_DRAW_AREA/4-1);
     always @(posedge clk)
-        DrawPaddle <= (CounterX>=PaddleX) && (CounterX<PaddleX+PADDLE_WIDTH) && (CounterY>=vDrawArea-9'd46) && (CounterY<vDrawArea-9'd30);
+        draw_paddle <= (counter_x>=paddle_x) && (counter_x<paddle_x+PADDLE_WIDTH) && (counter_y>=V_DRAW_AREA-9'd46) && (counter_y<V_DRAW_AREA-9'd30);
 
-    // Brick address: brickwall starts at pixel (16,48), each cell is 32x16 px
-    wire [9:0] BrickXo = CounterX - 10'd16;
-    wire [4:0] BrickX_H = BrickXo[9:5];
-    wire [4:0] BrickX_L = BrickXo[4:0];
-    wire [8:0] BrickYo = CounterY - 9'd48;
-    wire [4:0] BrickY_H = BrickYo[8:4];
-    wire [3:0] BrickY_L = BrickYo[3:0];
-    wire [9:0] BrickA = {BrickY_H, BrickX_H};  // 32x32 address space, 19x7 used
+    // Brick address: each cell is 32x16 px; grid origin at (BRICK_X_START, BRICK_Y_START)
+    wire [9:0] brick_xo = counter_x - BRICK_X_START[9:0];
+    wire [4:0] brick_x_h = brick_xo[9:5];
+    wire [4:0] brick_x_l = brick_xo[4:0];
+    wire [8:0] brick_yo = counter_y - BRICK_Y_START[8:0];
+    wire [4:0] brick_y_h = brick_yo[8:4];
+    wire [3:0] brick_y_l = brick_yo[3:0];
+    wire [9:0] brick_a = {brick_y_h, brick_x_h};  // 32x32 address space
 
-    // Write control
-    wire sram_wen = BrickHit_now | RestoreBrickwall;
-    wire sram_din0 = RestoreBrickwall ? (BrickX_H < 5'd19 & BrickY_H < 5'd7) : 1'b0;
+    // On every reset, sweep all 1024 SRAM cells to 0 before the scan-based restore.
+    // This prevents the IHP SRAM's unknown power-on state from showing phantom bricks.
+    reg        clr_done;
+    reg  [9:0] clr_addr;
+    wire       clr_busy = !clr_done;
 
-    // Read: SRAM DOUT0 already has 1-cycle output latency, matching the original
-    wire BrickPresent;
+    always @(posedge clk)
+        if (!rst_ni) begin
+            clr_done <= 1'b0;
+            clr_addr <= 10'd0;
+        end else if (!clr_done) begin
+            if (&clr_addr) clr_done <= 1'b1;  // all 1024 cells written
+            clr_addr <= clr_addr + 10'd1;
+        end
 
-    IHP_SRAM_1024x32 brickwall_ram (
-        .ADDR0 (BrickA[0]),
-        .ADDR1 (BrickA[1]),
-        .ADDR2 (BrickA[2]),
-        .ADDR3 (BrickA[3]),
-        .ADDR4 (BrickA[4]),
-        .ADDR5 (BrickA[5]),
-        .ADDR6 (BrickA[6]),
-        .ADDR7 (BrickA[7]),
-        .ADDR8 (BrickA[8]),
-        .ADDR9 (BrickA[9]),
-        .DIN0  (sram_din0),
-        .DIN1  (1'b0),
-        .DIN2  (1'b0),
-        .DIN3  (1'b0),
-        .DIN4  (1'b0),
-        .DIN5  (1'b0),
-        .DIN6  (1'b0),
-        .DIN7  (1'b0),
-        .DIN8  (1'b0),
-        .DIN9  (1'b0),
-        .DIN10 (1'b0),
-        .DIN11 (1'b0),
-        .DIN12 (1'b0),
-        .DIN13 (1'b0),
-        .DIN14 (1'b0),
-        .DIN15 (1'b0),
-        .DIN16 (1'b0),
-        .DIN17 (1'b0),
-        .DIN18 (1'b0),
-        .DIN19 (1'b0),
-        .DIN20 (1'b0),
-        .DIN21 (1'b0),
-        .DIN22 (1'b0),
-        .DIN23 (1'b0),
-        .DIN24 (1'b0),
-        .DIN25 (1'b0),
-        .DIN26 (1'b0),
-        .DIN27 (1'b0),
-        .DIN28 (1'b0),
-        .DIN29 (1'b0),
-        .DIN30 (1'b0),
-        .DIN31 (1'b0),
-        .BM0   (sram_wen),      // write-enable mask: only bit-0
-        .BM1   (1'b0),
-        .BM2   (1'b0),
-        .BM3   (1'b0),
-        .BM4   (1'b0),
-        .BM5   (1'b0),
-        .BM6   (1'b0),
-        .BM7   (1'b0),
-        .BM8   (1'b0),
-        .BM9   (1'b0),
-        .BM10  (1'b0),
-        .BM11  (1'b0),
-        .BM12  (1'b0),
-        .BM13  (1'b0),
-        .BM14  (1'b0),
-        .BM15  (1'b0),
-        .BM16  (1'b0),
-        .BM17  (1'b0),
-        .BM18  (1'b0),
-        .BM19  (1'b0),
-        .BM20  (1'b0),
-        .BM21  (1'b0),
-        .BM22  (1'b0),
-        .BM23  (1'b0),
-        .BM24  (1'b0),
-        .BM25  (1'b0),
-        .BM26  (1'b0),
-        .BM27  (1'b0),
-        .BM28  (1'b0),
-        .BM29  (1'b0),
-        .BM30  (1'b0),
-        .BM31  (1'b0),
-        .WEN   (sram_wen),
-        .MEN   (1'b1),
-        .REN   (1'b1),
-        .DOUT0 (BrickPresent),
-        .DOUT1 (),
-        .DOUT2 (),
-        .DOUT3 (),
-        .DOUT4 (),
-        .DOUT5 (),
-        .DOUT6 (),
-        .DOUT7 (),
-        .DOUT8 (),
-        .DOUT9 (),
-        .DOUT10(),
-        .DOUT11(),
-        .DOUT12(),
-        .DOUT13(),
-        .DOUT14(),
-        .DOUT15(),
-        .DOUT16(),
-        .DOUT17(),
-        .DOUT18(),
-        .DOUT19(),
-        .DOUT20(),
-        .DOUT21(),
-        .DOUT22(),
-        .DOUT23(),
-        .DOUT24(),
-        .DOUT25(),
-        .DOUT26(),
-        .DOUT27(),
-        .DOUT28(),
-        .DOUT29(),
-        .DOUT30(),
-        .DOUT31()
+    // During clear: drive SRAM with sequential address; otherwise use brick grid address
+    wire [9:0] sram_addr = clr_busy ? clr_addr : brick_a;
+
+    // Write control: clear takes priority (writes 0), then scan-based restore, then hit clears
+    wire sram_wen = clr_busy | brick_hit_now | restore_brickwall;
+    wire sram_din0 = clr_busy ? 1'b0
+        : (restore_brickwall
+            ? (brick_x_h < BRICK_COLS[4:0] & brick_y_h < BRICK_ROWS[4:0]
+               & counter_y < BRICK_BOTTOM_LIMIT[8:0])
+            : 1'b0);
+
+    wire [31:0] brick_dout;
+
+    sram_wrapper brickwall_ram (
+        .addr(sram_addr),
+        .din ({31'b0, sram_din0}),
+        .bm  ({31'b0, sram_wen}),
+        .wen (sram_wen),
+        .men (1'b1),
+        .ren (1'b1),
+        .dout(brick_dout)
     );
 
-    reg BrickHit_nowR;
-    always @(posedge clk) BrickHit_nowR <= BrickHit_now;
-    assign BrickHit_acq = BrickPresent & BrickHit_nowR;
+    // Read: SRAM DOUT0 already has 1-cycle output latency, matching the original
+    wire brick_present = brick_dout[0];
 
-    reg BrickBody;
-    always @(posedge clk) BrickBody <= |BrickY_L[3:1] && |BrickX_L[4:1];
-    assign DrawBrick = BrickPresent & BrickBody;
+    reg  brick_hit_now_r;
+    always @(posedge clk) brick_hit_now_r <= brick_hit_now;
+    assign brick_hit_acq = brick_present & brick_hit_now_r;
+
+    reg brick_body;
+    always @(posedge clk) brick_body <= |brick_y_l[3:1] && |brick_x_l[4:1];
+    // Suppress during clear (SRAM being zeroed) and restore (bricks being written).
+    assign draw_brick = !clr_busy & !restore_brickwall & brick_present & brick_body;
 
 endmodule

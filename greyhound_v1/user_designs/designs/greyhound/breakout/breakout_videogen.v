@@ -1,127 +1,167 @@
 // (c) KNJN LLC 2024 for fpga4fun.com
-// Modified for Greyhound FPGA: added rst_ni so RestoreBrickwall initialises
-// correctly (FABulous FFs always power on to 0, never to 1).
+// Modified for Greyhound FPGA: added rst_ni so the playfield is brought into a
+// known state by reset.  We make NO assumption about the power-on value of any
+// flip-flop -- all init-critical state is established by the active-low rst_ni
+// pulse (from WARMBOOT at config, or the manual button-hold reset).
 
 ////////////////////////////////////////////////////////////////////////
 module breakout_videogen (
     input clk,
     input rst_ni,
-    input [9:0] PaddleX,
-    output reg DrawArea,
-    hSync,
-    vSync,
+    input [9:0] paddle_x,
+    output reg draw_area,
+    h_sync,
+    v_sync,
     output red,
     green,
     blue,
-    output reg Collision,
-    BrickHit
+    output reg collision,
+    brick_hit
 );
 
-    //localparam ballspeed = 2; // ball moves 4 pixels per frame
-    localparam ballspeed = 3;  // ball moves 8 pixels per frame
-    reg [9:0] ballX;
-    reg [8:0] ballY;
-    reg ball_dirX, ball_dirY;
+    localparam ballspeed = 2;  // ball moves 4 pixels per frame
+    // localparam ballspeed = 3;  // ball moves 8 pixels per frame
+    reg [9:0] ball_x;
+    reg [8:0] ball_y;
+    reg ball_dir_x, ball_dir_y;
 
     ////////////////////////////////////////////////////////////////////////
-    parameter hDrawArea = 640;
-    parameter hSyncPorch = 16;
-    parameter hSyncLen = 96;
-    parameter hFrameSize = 800;
+    parameter H_DRAW_AREA = 640;
+    parameter H_SYNC_PORCH = 16;
+    parameter H_SYNC_LEN = 96;
+    parameter H_FRAME_SIZE = 800;
 
-    parameter vDrawArea = 480;
-    parameter vSyncPorch = 10;
-    parameter vSyncLen = 2;
-    parameter vFrameSize = 525;
+    parameter V_DRAW_AREA = 480;
+    parameter V_SYNC_PORCH = 10;
+    parameter V_SYNC_LEN = 2;
+    parameter V_FRAME_SIZE = 525;
 
     parameter PADDLE_WIDTH = 65;
 
-    reg [9:0] CounterX;
-    reg [8:0] CounterY;
-    always @(posedge clk) CounterX <= (CounterX == hFrameSize - 1) ? 10'd0 : CounterX + 10'd1;
+    parameter BRICK_X_START = 16;
+    parameter BRICK_Y_START = 48;
+    parameter BRICK_COLS = 19;
+    parameter BRICK_ROWS = 7;
+    parameter BRICK_BOTTOM_LIMIT = V_DRAW_AREA / 2;
+
+    reg [9:0] counter_x;
+    reg [9:0] counter_y;  // must reach V_FRAME_SIZE-1 (524); 9 bits maxes at 511 and never wraps
+    always @(posedge clk) counter_x <= (counter_x == H_FRAME_SIZE - 1) ? 10'd0 : counter_x + 10'd1;
     always @(posedge clk)
-        if (CounterX == hFrameSize - 1)
-            CounterY <= (CounterY == vFrameSize - 1) ? 9'd0 : CounterY + 9'd1;
-    always @(posedge clk) DrawArea <= (CounterX < hDrawArea) & (CounterY < vDrawArea);
+        if (counter_x == H_FRAME_SIZE - 1)
+            counter_y <= (counter_y == V_FRAME_SIZE - 1) ? 10'd0 : counter_y + 10'd1;
+    always @(posedge clk) draw_area <= (counter_x < H_DRAW_AREA) & (counter_y < V_DRAW_AREA);
     always @(posedge clk)
-        hSync <= (CounterX>=hDrawArea+hSyncPorch) & (CounterX<hDrawArea+hSyncPorch+hSyncLen);
+        h_sync <= (counter_x>=H_DRAW_AREA+H_SYNC_PORCH) & (counter_x<H_DRAW_AREA+H_SYNC_PORCH+H_SYNC_LEN);
     always @(posedge clk)
-        vSync <= (CounterY>=vDrawArea+vSyncPorch) & (CounterY<vDrawArea+vSyncPorch+vSyncLen);
+        v_sync <= (counter_y>=V_DRAW_AREA+V_SYNC_PORCH) & (counter_y<V_DRAW_AREA+V_SYNC_PORCH+V_SYNC_LEN);
 
     ////////////////////////////////////////////////////////////////////////
-    wire DrawBall, DrawBorder, DrawPaddle, DrawBrick, BrickHit_now, BrickHit_acq;
-    reg RestoreBrickwall;
-    reg MoveBall;
+    wire draw_ball, draw_border, draw_paddle, draw_brick, brick_hit_now, brick_hit_acq;
+    reg restore_brickwall;
+    reg restore_armed;
+    reg move_ball;
     breakout_playfield #(
-        .hDrawArea   (hDrawArea),
-        .vDrawArea   (vDrawArea),
-        .PADDLE_WIDTH(PADDLE_WIDTH)
+        .H_DRAW_AREA       (H_DRAW_AREA),
+        .V_DRAW_AREA       (V_DRAW_AREA),
+        .PADDLE_WIDTH      (PADDLE_WIDTH),
+        .BRICK_X_START     (BRICK_X_START),
+        .BRICK_Y_START     (BRICK_Y_START),
+        .BRICK_COLS        (BRICK_COLS),
+        .BRICK_ROWS        (BRICK_ROWS),
+        .BRICK_BOTTOM_LIMIT(BRICK_BOTTOM_LIMIT)
     ) game (
         .clk(clk),
-        .PaddleX(PaddleX),
-        .CounterX(MoveBall ? ballX + {6'h00, {4{CounterX[0]}}} : CounterX),
-        .CounterY(MoveBall ? ballY + {5'h00, {4{CounterX[1]}}} : CounterY),
-        .ballX(ballX),
-        .ballY(ballY),
-        .DrawBall(DrawBall),
-        .DrawBorder(DrawBorder),
-        .DrawPaddle(DrawPaddle),
-        .DrawBrick(DrawBrick),
-        .BrickHit_now(BrickHit_now),
-        .BrickHit_acq(BrickHit_acq),
-        .RestoreBrickwall(RestoreBrickwall)
+        .rst_ni(rst_ni),
+        .paddle_x(paddle_x),
+        .counter_x(move_ball ? ball_x + {6'h00, {4{counter_x[0]}}} : counter_x),
+        .counter_y(move_ball ? ball_y + {5'h00, {4{counter_x[1]}}} : counter_y),
+        .ball_x(ball_x),
+        .ball_y(ball_y),
+        .draw_ball(draw_ball),
+        .draw_border(draw_border),
+        .draw_paddle(draw_paddle),
+        .draw_brick(draw_brick),
+        .brick_hit_now(brick_hit_now),
+        .brick_hit_acq(brick_hit_acq),
+        .restore_brickwall(restore_brickwall)
     );
 
     // update ball position during off-screen timing
-    wire FrameTick = (CounterX == hFrameSize - 1) & (CounterY == vDrawArea - 1);
-    always @(posedge clk) MoveBall <= MoveBall ? ~&CounterX[ballspeed+2:0] : FrameTick;
-    wire BounceableOject = DrawBorder | DrawPaddle | DrawBrick;
-    reg [3:0] HBC;
-    always @(posedge clk) HBC <= {BounceableOject, HBC[3:1]};
-    wire [15:0] updateDirX = 16'b01101101_10110110;
-    wire [15:0] updateDirY = 16'b01111001_10011110;
+    wire frame_tick = (counter_x == H_FRAME_SIZE - 1) & (counter_y == V_DRAW_AREA - 1);
+    // Freeze the ball (and therefore all collision/brick-hit activity) while the
+    // playfield is being (re)initialised.  The game only starts once the wall is up.
     always @(posedge clk)
-        if (MoveBall & CounterX[2:0] == 3'h5 & updateDirX[HBC])
-            ball_dirX <= (~HBC[0] & HBC[1]) | (~HBC[2] & HBC[3]);
+        if (!rst_ni)             move_ball <= 1'b0;
+        else if (restore_brickwall) move_ball <= 1'b0;
+        else                     move_ball <= move_ball ? ~&counter_x[ballspeed+2:0] : frame_tick;
+    wire bounceable_object = draw_border | draw_paddle | draw_brick;
+    reg [3:0] hbc;
+    always @(posedge clk) hbc <= {bounceable_object, hbc[3:1]};
+    wire [15:0] update_dir_x = 16'b01101101_10110110;
+    wire [15:0] update_dir_y = 16'b01111001_10011110;
     always @(posedge clk)
-        if (!rst_ni) ball_dirY <= 1'b1;  // start moving up
-        else if (MoveBall & CounterX[2:0] == 3'h5 & updateDirY[HBC])
-            ball_dirY <= (~HBC[0] & ~HBC[1]) | (HBC[2] & HBC[3]);
+        if (move_ball & counter_x[2:0] == 3'h5 & update_dir_x[hbc])
+            ball_dir_x <= (~hbc[0] & hbc[1]) | (~hbc[2] & hbc[3]);
     always @(posedge clk)
-        if (!rst_ni) ballX <= (hDrawArea - 16) / 2;  // horizontal centre
-        else if (MoveBall & CounterX[2:0] == 3'h7) ballX <= ballX + {{9{ball_dirX}}, 1'b1};
+        if (!rst_ni) ball_dir_y <= 1'b1;  // start moving up
+        else if (move_ball & counter_x[2:0] == 3'h5 & update_dir_y[hbc])
+            ball_dir_y <= (~hbc[0] & ~hbc[1]) | (hbc[2] & hbc[3]);
     always @(posedge clk)
-        if (!rst_ni) ballY <= 3 * vDrawArea / 4;  // lower quarter
-        else if (MoveBall & CounterX[2:0] == 3'h7) ballY <= ballY + {{8{ball_dirY}}, 1'b1};
+        if (!rst_ni) ball_x <= (H_DRAW_AREA - 16) / 2;  // horizontal centre
+        else if (move_ball & counter_x[2:0] == 3'h7) ball_x <= ball_x + {{9{ball_dir_x}}, 1'b1};
+    always @(posedge clk)
+        if (!rst_ni) ball_y <= 3 * V_DRAW_AREA / 4;  // lower quarter
+        else if (move_ball & counter_x[2:0] == 3'h7) ball_y <= ball_y + {{8{ball_dir_y}}, 1'b1};
 
     // collision and brick-hit stats
-    reg [2:0] BHA;
-    always @(posedge clk) BHA <= {DrawBrick, BHA[2:1]};
-    assign BrickHit_now = MoveBall & CounterX[2] & BHA[0];
+    reg [2:0] bha;
+    always @(posedge clk) bha <= {draw_brick, bha[2:1]};
+    assign brick_hit_now = move_ball & counter_x[2] & bha[0];
     always @(posedge clk)
-        if (!rst_ni) BrickHit <= 1'b0;
-        else if (FrameTick) BrickHit <= 1'b0;
-        else if (BrickHit_now) BrickHit <= 1'b1;
-    reg [7:0] BrickHit_count;
+        if (!rst_ni) brick_hit <= 1'b0;
+        else if (frame_tick) brick_hit <= 1'b0;
+        else if (brick_hit_now) brick_hit <= 1'b1;
+    reg [7:0] brick_hit_count;
     always @(posedge clk)
-        if (!rst_ni) BrickHit_count <= 8'h00;
-        else BrickHit_count <= RestoreBrickwall ? 8'h00 : BrickHit_count + BrickHit_acq;
+        if (!rst_ni) brick_hit_count <= 8'h00;
+        else brick_hit_count <= restore_brickwall ? 8'h00 : brick_hit_count + brick_hit_acq;
 
-    // RestoreBrickwall: must start HIGH so the IHP_SRAM brickwall is written on
-    // the very first frame.  FABulous FFs all power on to 0, so we rely on the
-    // WARMBOOT reset pulse (active-low rst_ni) to force the initial 1.
+    // Playfield (re)initialisation control.
+    //
+    // After reset -- or once the wall has been fully cleared during play -- we
+    // arm a restore.  The actual restore then runs for one COMPLETE frame that
+    // is aligned to a frame boundary, so every brick cell is guaranteed to be
+    // scanned and written regardless of where in the frame the reset released.
+    // restore_brickwall stays high for that whole frame; move_ball is held low
+    // meanwhile, so the game cannot start before the wall is up.
+    //
+    // This makes no assumption about power-on FF values: the very first restore
+    // is armed by the active-low rst_ni pulse.  Provided rst_ni is asserted at
+    // least once at startup (WARMBOOT does this at config), the wall is rebuilt
+    // and the game held frozen until it is ready, whatever the initial state.
     always @(posedge clk)
-        if (!rst_ni) RestoreBrickwall <= 1'b1;
-        else
-            RestoreBrickwall <= RestoreBrickwall ? ~FrameTick : (BrickHit_count==19*7) & ballY[8];
+        if (!rst_ni) begin
+            restore_armed     <= 1'b1;
+            restore_brickwall <= 1'b1;
+        end else if (frame_tick) begin
+            if (restore_armed) begin
+                restore_armed     <= 1'b0;  // consume the request...
+                restore_brickwall <= 1'b1;  // ...and hold high for the next full frame
+            end else if (restore_brickwall) begin
+                restore_brickwall <= 1'b0;  // full frame scanned -> wall ready, game may start
+            end else if ((brick_hit_count == BRICK_COLS*BRICK_ROWS) & ball_y[8]) begin
+                restore_armed <= 1'b1;      // all bricks cleared -> schedule a fresh wall
+            end
+        end
 
     always @(posedge clk)
-        if (!rst_ni) Collision <= 1'b0;
-        else if (FrameTick) Collision <= 1'b0;
-        else if (MoveBall & CounterX[2] & HBC[1]) Collision <= 1'b1;
+        if (!rst_ni) collision <= 1'b0;
+        else if (frame_tick) collision <= 1'b0;
+        else if (move_ball & counter_x[2] & hbc[1]) collision <= 1'b1;
 
-    wire DrawAll = DrawBall | DrawBorder | DrawPaddle | DrawBrick;
-    assign red   = DrawBrick;
-    assign green = DrawAll;
-    assign blue  = DrawAll;
+    wire draw_all = draw_ball | draw_border | draw_paddle | draw_brick;
+    assign red   = draw_brick;
+    assign green = draw_all;
+    assign blue  = draw_all;
 endmodule
