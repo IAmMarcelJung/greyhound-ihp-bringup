@@ -25,11 +25,15 @@ BIT_GEN 			?= ../../../scripts/bit_gen.py
 BIT_TO_HEX 		?= ../../../scripts/bit_to_hex.py
 
 all: synth pnr bitstream hex
+.PHONY: all
 
 # There's something wrong with the carry chain?
 # -> leads to glitches in some VGA designs
 
-synth:
+synth: $(TOP).json
+.PHONY: synth
+
+$(TOP).json: $(RTL)
 	yosys \
 	-p \
 	"synth_fabulous \
@@ -46,9 +50,11 @@ synth:
 	write_json -noscopeinfo $(TOP).json; \
 	" \
 	$(RTL)
-.PHONY: synth
 
-pnr:
+pnr: $(TOP).fasm
+.PHONY: pnr
+
+$(TOP).fasm: $(TOP).json
 	FAB_ROOT=$(FABULOUS_ROOT) \
 	nextpnr-generic \
 	--uarch fabulous \
@@ -60,17 +66,21 @@ pnr:
 	--verbose \
 	--log $(TOP)_log.txt \
 	--timing-allow-fail
-.PHONY: pnr
 
-bitstream:
+bitstream: $(TOP).bit
+.PHONY: bitstream
+
+$(TOP).bit: $(TOP).fasm
 	python3 $(BIT_GEN) \
 	-genBitstream \
 	$(TOP).fasm \
 	$(FABULOUS_ROOT)/bitStreamSpec.bin \
 	$(TOP).bit
-.PHONY: bitstream
 
-hex:
+hex: $(TOP).hex
+.PHONY: hex
+
+$(TOP).hex: $(TOP).bit
 	python3 $(BIT_TO_HEX) \
 	$(TOP).bit \
 	$(TOP).hex
@@ -96,4 +106,4 @@ help:
 	@echo " hex             ... Convert bitstream to hex"
 	@echo " clean           ... Delete all generated files"
 	@echo " help            ... Show this help message"
-.phony: help
+.PHONY: help
