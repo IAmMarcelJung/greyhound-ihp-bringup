@@ -25,26 +25,36 @@ module breakout_playfield (
     output draw_brick,
 
     input  brick_hit_now,
-    restore_brickwall,
-    output brick_hit_acq
+    restore_brickwall
 );
 
     parameter H_DRAW_AREA = 640;
     parameter V_DRAW_AREA = 480;
     parameter PADDLE_WIDTH = 65;  // pixels; keep even so ball centre-aligns naturally
 
-    parameter BRICK_X_START = 16;  // left edge of brick grid (px from screen left)
+    parameter BORDER = 8;  // border thickness (px), all four sides
+    // Per-side overscan margins (gap from screen edge to outer wall face). Tune per monitor.
+    // Keep INSET_LEFT+BORDER <= BRICK_X_START and INSET_RIGHT+BORDER <= right brick margin.
+    parameter INSET_LEFT = 0;
+    parameter INSET_RIGHT = 0;
+
+    parameter BRICK_X_START = 48;  // left edge of brick grid; centres a 17-col wall, leaving 48px side margins
     parameter BRICK_Y_START = 48;  // top edge of brick grid (px from screen top)
-    parameter BRICK_COLS = 19;  // number of brick columns (32 px wide each)
+    parameter BRICK_COLS = 17;  // number of brick columns (32 px wide each)
     parameter BRICK_ROWS = 7;  // number of brick rows (16 px tall each)
     parameter BRICK_BOTTOM_LIMIT = V_DRAW_AREA / 2;  // bricks must not extend below this Y
     parameter WIN_ONLY = 1;  // 1: bottom border present (cannot lose); 0: bottom open (ball can fall)
 
     always @(posedge clk)
         draw_ball   <= (counter_x>=ball_x) && (counter_x<ball_x+10'd16) && (counter_y>=ball_y) && (counter_y<ball_y+9'd16);
+    // Side walls are inset per side (INSET_LEFT/INSET_RIGHT) so monitor horizontal overscan
+    // doesn't clip them. Top/bottom stay at the edge (vertical overscan is negligible here).
     // Bottom edge is omitted when WIN_ONLY=0 so a missed ball falls through.
     always @(posedge clk)
-        draw_border <= (counter_x[9:2]==0) || (counter_x[9:2]==H_DRAW_AREA/4-1) || (counter_y[8:2]==0) || (WIN_ONLY && counter_y[8:2]==V_DRAW_AREA/4-1);
+        draw_border <= (counter_x >= INSET_LEFT && counter_x < INSET_LEFT + BORDER)
+                    || (counter_x >= H_DRAW_AREA - INSET_RIGHT - BORDER && counter_x < H_DRAW_AREA - INSET_RIGHT)
+                    || (counter_y < BORDER)
+                    || (WIN_ONLY && counter_y >= V_DRAW_AREA - BORDER);
     always @(posedge clk)
         draw_paddle <= (counter_x>=paddle_x) && (counter_x<paddle_x+PADDLE_WIDTH) && (counter_y>=V_DRAW_AREA-9'd46) && (counter_y<V_DRAW_AREA-9'd30);
 
@@ -82,10 +92,6 @@ module breakout_playfield (
 
     // Read: SRAM DOUT0 already has 1-cycle output latency, matching the original
     wire brick_present = brick_dout[0];
-
-    reg  brick_hit_now_r;
-    always @(posedge clk) brick_hit_now_r <= brick_hit_now;
-    assign brick_hit_acq = brick_present & brick_hit_now_r;
 
     reg brick_body;
     always @(posedge clk) brick_body <= |brick_y_l[3:1] && |brick_x_l[4:1];

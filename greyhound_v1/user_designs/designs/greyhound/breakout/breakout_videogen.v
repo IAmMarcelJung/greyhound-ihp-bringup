@@ -16,9 +16,13 @@ module breakout_videogen #(
 
     parameter PADDLE_WIDTH = 65,
 
-    parameter BRICK_X_START      = 16,
+    parameter BORDER      = 8,  // border thickness (px), all four sides
+    parameter INSET_LEFT  = 0,  // overscan margin: gap from left screen edge to left wall
+    parameter INSET_RIGHT = 0,  // overscan margin: gap from right screen edge to right wall
+
+    parameter BRICK_X_START      = 48,  // centres a 17-col (544px) wall, leaving 48px margins for the side walls
     parameter BRICK_Y_START      = 48,
-    parameter BRICK_COLS         = 19,
+    parameter BRICK_COLS         = 17,
     parameter BRICK_ROWS         = 7,
     parameter BRICK_BOTTOM_LIMIT = V_DRAW_AREA / 2,
 
@@ -28,34 +32,43 @@ module breakout_videogen #(
     input clk,
     input rst_ni,
     input [9:0] paddle_x,
-    output reg draw_area,
+    input serve,                  // button press launches the parked ball
+    output draw_area,
     h_sync,
     v_sync,
     output red,
     green,
     blue,
     output reg collision,
-    brick_hit
+    brick_hit,
+    output game_over
 );
 
     reg [9:0] ball_x;
     reg [8:0] ball_y;
     reg ball_dir_x, ball_dir_y;
 
-    reg [9:0] counter_x;
-    reg [9:0] counter_y;  // must reach V_FRAME_SIZE-1 (524); 9 bits maxes at 511 and never wraps
-    always @(posedge clk) counter_x <= (counter_x == H_FRAME_SIZE - 1) ? 10'd0 : counter_x + 10'd1;
-    always @(posedge clk)
-        if (counter_x == H_FRAME_SIZE - 1)
-            counter_y <= (counter_y == V_FRAME_SIZE - 1) ? 10'd0 : counter_y + 10'd1;
-    always @(posedge clk) draw_area <= (counter_x < H_DRAW_AREA) & (counter_y < V_DRAW_AREA);
-    always @(posedge clk)
-        h_sync <= (counter_x>=H_DRAW_AREA+H_SYNC_PORCH) & (counter_x<H_DRAW_AREA+H_SYNC_PORCH+H_SYNC_LEN);
-    always @(posedge clk)
-        v_sync <= (counter_y>=V_DRAW_AREA+V_SYNC_PORCH) & (counter_y<V_DRAW_AREA+V_SYNC_PORCH+V_SYNC_LEN);
+    wire [9:0] counter_x, counter_y;
+    vga_timing #(
+        .H_DRAW_AREA (H_DRAW_AREA),
+        .H_SYNC_PORCH(H_SYNC_PORCH),
+        .H_SYNC_LEN  (H_SYNC_LEN),
+        .H_FRAME_SIZE(H_FRAME_SIZE),
+        .V_DRAW_AREA (V_DRAW_AREA),
+        .V_SYNC_PORCH(V_SYNC_PORCH),
+        .V_SYNC_LEN  (V_SYNC_LEN),
+        .V_FRAME_SIZE(V_FRAME_SIZE)
+    ) timing (
+        .clk      (clk),
+        .counter_x(counter_x),
+        .counter_y(counter_y),
+        .draw_area(draw_area),
+        .h_sync   (h_sync),
+        .v_sync   (v_sync)
+    );
 
     ////////////////////////////////////////////////////////////////////////
-    wire draw_ball, draw_border, draw_paddle, draw_brick, brick_hit_now, brick_hit_acq;
+    wire draw_ball, draw_border, draw_paddle, draw_brick, brick_hit_now;
     reg restore_brickwall;
     reg restore_armed;
     reg move_ball;
@@ -63,6 +76,9 @@ module breakout_videogen #(
         .H_DRAW_AREA       (H_DRAW_AREA),
         .V_DRAW_AREA       (V_DRAW_AREA),
         .PADDLE_WIDTH      (PADDLE_WIDTH),
+        .BORDER            (BORDER),
+        .INSET_LEFT        (INSET_LEFT),
+        .INSET_RIGHT       (INSET_RIGHT),
         .BRICK_X_START     (BRICK_X_START),
         .BRICK_Y_START     (BRICK_Y_START),
         .BRICK_COLS        (BRICK_COLS),
@@ -82,7 +98,6 @@ module breakout_videogen #(
         .draw_paddle(draw_paddle),
         .draw_brick(draw_brick),
         .brick_hit_now(brick_hit_now),
-        .brick_hit_acq(brick_hit_acq),
         .restore_brickwall(restore_brickwall)
     );
 
@@ -103,12 +118,19 @@ module breakout_videogen #(
             if (frame_tick & ~seen_brick & ~restore_brickwall) won <= 1'b1;
             if (ball_lost) lost <= 1'b1;
         end
-    wire game_over = won | lost;
+    assign game_over = won | lost;
 
-    // Freeze the ball (and all collisions) during (re)init and after game over.
+    // Serve-on-press: the ball stays parked at its start position once the wall
+    // is ready, and only launches on the first button press.
+    reg served;
+    always @(posedge clk)
+        if (!rst_ni) served <= 1'b0;
+        else if (!restore_brickwall && serve) served <= 1'b1;
+
+    // Freeze the ball (and all collisions) during (re)init, before serve, and after game over.
     always @(posedge clk)
         if (!rst_ni) move_ball <= 1'b0;
-        else if (restore_brickwall | game_over) move_ball <= 1'b0;
+        else if (restore_brickwall | game_over | !served) move_ball <= 1'b0;
         else move_ball <= move_ball ? ~&counter_x[BALL_SPEED+2:0] : frame_tick;
     wire bounceable_object = draw_border | draw_paddle | draw_brick;
     reg [3:0] hbc;
