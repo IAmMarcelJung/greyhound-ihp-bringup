@@ -27,7 +27,8 @@ module breakout_videogen #(
     parameter BRICK_BOTTOM_LIMIT = V_DRAW_AREA / 2,
 
     parameter BALL_SPEED = 2,  // ball moves 4 px/frame (set 3 for 8 px/frame)
-    parameter WIN_ONLY   = 1   // 1: cannot lose (bottom bounces); 0: a missed ball -> lose
+    parameter WIN_ONLY   = 1,  // 1: cannot lose (bottom bounces); 0: a missed ball -> lose
+    parameter LIVES      = 3   // missed balls allowed before game over (only when WIN_ONLY=0)
 ) (
     input clk,
     input rst_ni,
@@ -111,12 +112,26 @@ module breakout_videogen #(
         if (!rst_ni) seen_brick <= 1'b0;
         else if (frame_tick) seen_brick <= 1'b0;
         else if (draw_brick) seen_brick <= 1'b1;
+
+    // Lives: a missed ball costs a life and re-parks the ball (bricks survive); the game
+    // is only lost on the final life. ball_lost stays high until the ball moves, so edge-
+    // detect it into a single-cycle `miss` pulse before counting.
+    reg [2:0] lives;
     wire ball_lost = !WIN_ONLY && (ball_y >= V_DRAW_AREA - 16);
+    reg  ball_lost_d;
+    always @(posedge clk) ball_lost_d <= ball_lost;
+    wire miss    = ball_lost & ~ball_lost_d;
+    wire respawn = miss & (lives > 3'd1);          // re-park if lives remain
+
+    always @(posedge clk)
+        if (!rst_ni) lives <= LIVES[2:0];
+        else if (miss & (lives != 3'd0)) lives <= lives - 3'd1;
+
     always @(posedge clk)
         if (!rst_ni) {won, lost} <= 2'b00;
         else begin
             if (frame_tick & ~seen_brick & ~restore_brickwall) won <= 1'b1;
-            if (ball_lost) lost <= 1'b1;
+            if (miss & (lives == 3'd1)) lost <= 1'b1;   // out of lives -> game over
         end
     assign game_over = won | lost;
 
@@ -124,7 +139,7 @@ module breakout_videogen #(
     // is ready, and only launches on the first button press.
     reg served;
     always @(posedge clk)
-        if (!rst_ni) served <= 1'b0;
+        if (!rst_ni || respawn) served <= 1'b0;   // re-park: wait for a fresh serve press
         else if (!restore_brickwall && serve) served <= 1'b1;
 
     // Freeze the ball (and all collisions) during (re)init, before serve, and after game over.
@@ -138,18 +153,18 @@ module breakout_videogen #(
     wire [15:0] update_dir_x = 16'b01101101_10110110;
     wire [15:0] update_dir_y = 16'b01111001_10011110;
     always @(posedge clk)
-        if (!rst_ni) ball_dir_x <= 1'b0;  // deterministic start direction (right)
+        if (!rst_ni || respawn) ball_dir_x <= 1'b0;  // deterministic start direction (right)
         else if (move_ball & counter_x[2:0] == 3'h5 & update_dir_x[hbc])
             ball_dir_x <= (~hbc[0] & hbc[1]) | (~hbc[2] & hbc[3]);
     always @(posedge clk)
-        if (!rst_ni) ball_dir_y <= 1'b1;  // start moving up
+        if (!rst_ni || respawn) ball_dir_y <= 1'b1;  // start moving up
         else if (move_ball & counter_x[2:0] == 3'h5 & update_dir_y[hbc])
             ball_dir_y <= (~hbc[0] & ~hbc[1]) | (hbc[2] & hbc[3]);
     always @(posedge clk)
-        if (!rst_ni) ball_x <= (H_DRAW_AREA - 16) / 2;  // horizontal centre
+        if (!rst_ni || respawn) ball_x <= (H_DRAW_AREA - 16) / 2;  // horizontal centre
         else if (move_ball & counter_x[2:0] == 3'h7) ball_x <= ball_x + {{9{ball_dir_x}}, 1'b1};
     always @(posedge clk)
-        if (!rst_ni) ball_y <= 3 * V_DRAW_AREA / 4;  // lower quarter
+        if (!rst_ni || respawn) ball_y <= 3 * V_DRAW_AREA / 4;  // lower quarter
         else if (move_ball & counter_x[2:0] == 3'h7) ball_y <= ball_y + {{8{ball_dir_y}}, 1'b1};
 
     // collision and brick-hit stats

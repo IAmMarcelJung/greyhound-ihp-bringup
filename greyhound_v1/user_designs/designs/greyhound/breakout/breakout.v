@@ -20,7 +20,8 @@ module breakout #(
     // Game config
     parameter BRICK_ROWS = 10,
     parameter BRICK_COLUMNS = 17,  // 17*32=544px, centred -> 48px margin each side for overscan-safe walls
-    parameter WIN_ONLY = 0  // 1: cannot lose (bottom bounces); 0: a missed ball -> lose
+    parameter WIN_ONLY = 0,  // 1: cannot lose (bottom bounces); 0: a missed ball -> lose
+    parameter LIVES = 3  // missed balls allowed before game over (only when WIN_ONLY=0)
 ) (
     output wire [1:0] tinyvga_r,
     output wire [1:0] tinyvga_g,
@@ -107,7 +108,8 @@ module breakout #(
         .PADDLE_WIDTH(PADDLE_WIDTH),
         .BRICK_ROWS  (BRICK_ROWS),
         .BRICK_COLS  (BRICK_COLUMNS),
-        .WIN_ONLY    (WIN_ONLY)
+        .WIN_ONLY    (WIN_ONLY),
+        .LIVES       (LIVES)
     ) myVideoGen (
         .clk      (clk),
         .rst_ni   (game_rst_n),
