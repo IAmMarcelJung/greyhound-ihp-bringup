@@ -48,3 +48,11 @@ $(DESIGNS_HEX):
 $(DESIGNS_COPY):
 	cp designs/${TILE_LIBRARY}/$(subst -copy,,$@)/$(subst -copy,,$@).bit ../board/bitstreams/$(subst -copy,,$@).bit
 .PHONY: $(DESIGNS_COPY)
+
+DESIGNS_UPLOAD := $(addsuffix -upload,$(DESIGNS))
+
+$(DESIGNS_UPLOAD): %-upload: %
+	cp designs/${TILE_LIBRARY}/$*/$*.bit ../board/bitstreams/$*.bit
+	mpremote cp ../board/bitstreams/$*.bit :bitstreams/$*.bit
+	mpremote exec "from utils import upload_bitstream; upload_bitstream('bitstreams/$*.bit')"
+.PHONY: $(DESIGNS_UPLOAD)
