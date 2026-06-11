@@ -4,7 +4,22 @@
 
 `default_nettype none
 
-module breakout (
+module breakout #(
+    // Input sanitization
+    parameter DEBOUNCE_BITS = 17,
+    parameter SYNCHRONIZER_DEPTH = 2,
+    // Manual reset: both buttons held for RESET_HOLD_CYCLES
+    parameter RESET_HOLD_CYCLES = 12_500_000,  // 0.5 s at 25 MHz
+    // Paddle configuration
+    parameter H_DRAW = 640,
+    parameter BORDER = 4,
+    parameter PADDLE_WIDTH = 128,  // must match PADDLE_WIDTH in breakout_videogen/playfield
+    parameter PADDLE_STEP = 8,  // pixels moved per frame_tick (~48 Hz)
+    // Game config
+    parameter BRICK_ROWS = 1,
+    parameter BRICK_COLUMNS = 1,
+    parameter WIN_ONLY = 0  // 1: cannot lose (bottom bounces); 0: a missed ball -> lose
+) (
     output wire [1:0] tinyvga_r,
     output wire [1:0] tinyvga_g,
     output wire [1:0] tinyvga_b,
@@ -13,21 +28,11 @@ module breakout (
     input  wire [1:0] gpio         // gpio[0]=left, gpio[1]=right; active-low (button to GND)
 );
 
-    // Input sanitization
-    localparam DEBOUNCE_BITS = 17;
-    localparam SYNCHRONIZER_DEPTH = 2;
-
-    // --- Manual reset: both buttons held for RESET_HOLD_CYCLES ------------
-    localparam RESET_HOLD_CYCLES = 12_500_000;  // 0.5 s at 25 MHz; configurable
-    //
-    // --- Paddle configuration -------------------------------------------
-    localparam H_DRAW = 640;
-    localparam BORDER = 4;
-    localparam PADDLE_WIDTH = 128;  // pixels; must match PADDLE_WIDTH in breakout_videogen/playfield
-    localparam PADDLE_STEP = 8;  // pixels moved per frame_tick (~48 Hz)
+    // Derived paddle bounds (not meant to be overridden independently)
     localparam PADDLE_MIN = BORDER;
-    localparam PADDLE_MAX = H_DRAW - BORDER - PADDLE_WIDTH;  // 571 with defaults
-    localparam PADDLE_INIT = H_DRAW / 2 - (PADDLE_WIDTH - 1) / 2;  // centred: 288
+    localparam PADDLE_MAX = H_DRAW - BORDER - PADDLE_WIDTH;  // 508 with defaults
+    localparam PADDLE_INIT = H_DRAW / 2 - (PADDLE_WIDTH - 1) / 2;  // centred
+
     wire clk;
     (* keep *) Global_Clock clk_i (.CLK(clk));
 
@@ -42,7 +47,16 @@ module breakout (
         .RESET(rst)
     );
 
-    wire rst_n = ~rst;
+    // Synchronise the async WARMBOOT reset into the clk domain (active-low rst_n).
+    wire rst_n;
+    synchronizer #(
+        .FF_COUNT(SYNCHRONIZER_DEPTH)
+    ) rst_sync_i (
+        .clk    (clk),
+        .reset_n(1'b1),
+        .in     (~rst),
+        .out    (rst_n)
+    );
 
     wire btn_left;
     wire btn_right;
@@ -87,7 +101,10 @@ module breakout (
     wire draw_area, h_sync, v_sync, red, green, blue;
 
     breakout_videogen #(
-        .PADDLE_WIDTH(PADDLE_WIDTH)
+        .PADDLE_WIDTH(PADDLE_WIDTH),
+        .BRICK_ROWS  (BRICK_ROWS),
+        .BRICK_COLS  (BRICK_COLUMNS),
+        .WIN_ONLY    (WIN_ONLY)
     ) myVideoGen (
         .clk      (clk),
         .rst_ni   (game_rst_n),

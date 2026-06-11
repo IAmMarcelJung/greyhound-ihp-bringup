@@ -1,11 +1,30 @@
 // (c) KNJN LLC 2024 for fpga4fun.com
-// Modified for Greyhound FPGA: added rst_ni so the playfield is brought into a
-// known state by reset.  We make NO assumption about the power-on value of any
-// flip-flop -- all init-critical state is established by the active-low rst_ni
-// pulse (from WARMBOOT at config, or the manual button-hold reset).
+// Modified for Greyhound FPGA: rst_ni brings the playfield to a known state;
+// no power-on FF value is assumed (all init state comes from the reset pulse).
 
 ////////////////////////////////////////////////////////////////////////
-module breakout_videogen (
+module breakout_videogen #(
+    parameter H_DRAW_AREA  = 640,
+    parameter H_SYNC_PORCH = 16,
+    parameter H_SYNC_LEN   = 96,
+    parameter H_FRAME_SIZE = 800,
+
+    parameter V_DRAW_AREA  = 480,
+    parameter V_SYNC_PORCH = 10,
+    parameter V_SYNC_LEN   = 2,
+    parameter V_FRAME_SIZE = 525,
+
+    parameter PADDLE_WIDTH = 65,
+
+    parameter BRICK_X_START      = 16,
+    parameter BRICK_Y_START      = 48,
+    parameter BRICK_COLS         = 19,
+    parameter BRICK_ROWS         = 7,
+    parameter BRICK_BOTTOM_LIMIT = V_DRAW_AREA / 2,
+
+    parameter BALL_SPEED = 2,  // ball moves 4 px/frame (set 3 for 8 px/frame)
+    parameter WIN_ONLY   = 1   // 1: cannot lose (bottom bounces); 0: a missed ball -> lose
+) (
     input clk,
     input rst_ni,
     input [9:0] paddle_x,
@@ -19,30 +38,9 @@ module breakout_videogen (
     brick_hit
 );
 
-    localparam ballspeed = 2;  // ball moves 4 pixels per frame
-    // localparam ballspeed = 3;  // ball moves 8 pixels per frame
     reg [9:0] ball_x;
     reg [8:0] ball_y;
     reg ball_dir_x, ball_dir_y;
-
-    ////////////////////////////////////////////////////////////////////////
-    parameter H_DRAW_AREA = 640;
-    parameter H_SYNC_PORCH = 16;
-    parameter H_SYNC_LEN = 96;
-    parameter H_FRAME_SIZE = 800;
-
-    parameter V_DRAW_AREA = 480;
-    parameter V_SYNC_PORCH = 10;
-    parameter V_SYNC_LEN = 2;
-    parameter V_FRAME_SIZE = 525;
-
-    parameter PADDLE_WIDTH = 65;
-
-    parameter BRICK_X_START = 16;
-    parameter BRICK_Y_START = 48;
-    parameter BRICK_COLS = 19;
-    parameter BRICK_ROWS = 7;
-    parameter BRICK_BOTTOM_LIMIT = V_DRAW_AREA / 2;
 
     reg [9:0] counter_x;
     reg [9:0] counter_y;  // must reach V_FRAME_SIZE-1 (524); 9 bits maxes at 511 and never wraps
@@ -69,7 +67,8 @@ module breakout_videogen (
         .BRICK_Y_START     (BRICK_Y_START),
         .BRICK_COLS        (BRICK_COLS),
         .BRICK_ROWS        (BRICK_ROWS),
-        .BRICK_BOTTOM_LIMIT(BRICK_BOTTOM_LIMIT)
+        .BRICK_BOTTOM_LIMIT(BRICK_BOTTOM_LIMIT),
+        .WIN_ONLY          (WIN_ONLY)
     ) game (
         .clk(clk),
         .rst_ni(rst_ni),
@@ -89,19 +88,36 @@ module breakout_videogen (
 
     // update ball position during off-screen timing
     wire frame_tick = (counter_x == H_FRAME_SIZE - 1) & (counter_y == V_DRAW_AREA - 1);
-    // Freeze the ball (and therefore all collision/brick-hit activity) while the
-    // playfield is being (re)initialised.  The game only starts once the wall is up.
+
+    // Game over: win when a full play-frame elapses with no brick drawn (robust to
+    // brick count); lose when the ball reaches the open bottom (only if WIN_ONLY=0).
+    reg seen_brick, won, lost;
     always @(posedge clk)
-        if (!rst_ni)             move_ball <= 1'b0;
-        else if (restore_brickwall) move_ball <= 1'b0;
-        else                     move_ball <= move_ball ? ~&counter_x[ballspeed+2:0] : frame_tick;
+        if (!rst_ni) seen_brick <= 1'b0;
+        else if (frame_tick) seen_brick <= 1'b0;
+        else if (draw_brick) seen_brick <= 1'b1;
+    wire ball_lost = !WIN_ONLY && (ball_y >= V_DRAW_AREA - 16);
+    always @(posedge clk)
+        if (!rst_ni) {won, lost} <= 2'b00;
+        else begin
+            if (frame_tick & ~seen_brick & ~restore_brickwall) won <= 1'b1;
+            if (ball_lost) lost <= 1'b1;
+        end
+    wire game_over = won | lost;
+
+    // Freeze the ball (and all collisions) during (re)init and after game over.
+    always @(posedge clk)
+        if (!rst_ni) move_ball <= 1'b0;
+        else if (restore_brickwall | game_over) move_ball <= 1'b0;
+        else move_ball <= move_ball ? ~&counter_x[BALL_SPEED+2:0] : frame_tick;
     wire bounceable_object = draw_border | draw_paddle | draw_brick;
     reg [3:0] hbc;
     always @(posedge clk) hbc <= {bounceable_object, hbc[3:1]};
     wire [15:0] update_dir_x = 16'b01101101_10110110;
     wire [15:0] update_dir_y = 16'b01111001_10011110;
     always @(posedge clk)
-        if (move_ball & counter_x[2:0] == 3'h5 & update_dir_x[hbc])
+        if (!rst_ni) ball_dir_x <= 1'b0;  // deterministic start direction (right)
+        else if (move_ball & counter_x[2:0] == 3'h5 & update_dir_x[hbc])
             ball_dir_x <= (~hbc[0] & hbc[1]) | (~hbc[2] & hbc[3]);
     always @(posedge clk)
         if (!rst_ni) ball_dir_y <= 1'b1;  // start moving up
@@ -122,24 +138,11 @@ module breakout_videogen (
         if (!rst_ni) brick_hit <= 1'b0;
         else if (frame_tick) brick_hit <= 1'b0;
         else if (brick_hit_now) brick_hit <= 1'b1;
-    reg [7:0] brick_hit_count;
-    always @(posedge clk)
-        if (!rst_ni) brick_hit_count <= 8'h00;
-        else brick_hit_count <= restore_brickwall ? 8'h00 : brick_hit_count + brick_hit_acq;
 
-    // Playfield (re)initialisation control.
-    //
-    // After reset -- or once the wall has been fully cleared during play -- we
-    // arm a restore.  The actual restore then runs for one COMPLETE frame that
-    // is aligned to a frame boundary, so every brick cell is guaranteed to be
-    // scanned and written regardless of where in the frame the reset released.
-    // restore_brickwall stays high for that whole frame; move_ball is held low
-    // meanwhile, so the game cannot start before the wall is up.
-    //
-    // This makes no assumption about power-on FF values: the very first restore
-    // is armed by the active-low rst_ni pulse.  Provided rst_ni is asserted at
-    // least once at startup (WARMBOOT does this at config), the wall is rebuilt
-    // and the game held frozen until it is ready, whatever the initial state.
+    // Reset arms a restore that runs for one full frame-aligned frame, guaranteeing
+    // every cell is written. restore_brickwall stays high meanwhile and move_ball is
+    // held low, so the game can't start before the wall is ready. No auto-restart:
+    // a cleared wall is a win and stays frozen until the next reset.
     always @(posedge clk)
         if (!rst_ni) begin
             restore_armed     <= 1'b1;
@@ -150,8 +153,6 @@ module breakout_videogen (
                 restore_brickwall <= 1'b1;  // ...and hold high for the next full frame
             end else if (restore_brickwall) begin
                 restore_brickwall <= 1'b0;  // full frame scanned -> wall ready, game may start
-            end else if ((brick_hit_count == BRICK_COLS*BRICK_ROWS) & ball_y[8]) begin
-                restore_armed <= 1'b1;      // all bricks cleared -> schedule a fresh wall
             end
         end
 
@@ -160,8 +161,15 @@ module breakout_videogen (
         else if (frame_tick) collision <= 1'b0;
         else if (move_ball & counter_x[2] & hbc[1]) collision <= 1'b1;
 
+    // ~1.5 Hz flash for the game-over state
+    reg [23:0] blink_cnt;
+    always @(posedge clk) blink_cnt <= blink_cnt + 24'd1;
+    wire blink = blink_cnt[23];
+
+    // Normal play: bricks red, everything else cyan.  Game over: all elements
+    // blink -- green on a win, red on a loss.
     wire draw_all = draw_ball | draw_border | draw_paddle | draw_brick;
-    assign red   = draw_brick;
-    assign green = draw_all;
-    assign blue  = draw_all;
+    assign red   = game_over ? (draw_all & blink & lost) : draw_brick;
+    assign green = game_over ? (draw_all & blink & won) : draw_all;
+    assign blue  = game_over ? 1'b0 : draw_all;
 endmodule

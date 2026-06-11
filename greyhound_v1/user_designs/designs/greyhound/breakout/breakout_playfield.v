@@ -38,11 +38,13 @@ module breakout_playfield (
     parameter BRICK_COLS = 19;  // number of brick columns (32 px wide each)
     parameter BRICK_ROWS = 7;  // number of brick rows (16 px tall each)
     parameter BRICK_BOTTOM_LIMIT = V_DRAW_AREA / 2;  // bricks must not extend below this Y
+    parameter WIN_ONLY = 1;  // 1: bottom border present (cannot lose); 0: bottom open (ball can fall)
 
     always @(posedge clk)
         draw_ball   <= (counter_x>=ball_x) && (counter_x<ball_x+10'd16) && (counter_y>=ball_y) && (counter_y<ball_y+9'd16);
+    // Bottom edge is omitted when WIN_ONLY=0 so a missed ball falls through.
     always @(posedge clk)
-        draw_border <= (counter_x[9:2]==0) || (counter_x[9:2]==H_DRAW_AREA/4-1) || (counter_y[8:2]==0) || (counter_y[8:2]==V_DRAW_AREA/4-1);
+        draw_border <= (counter_x[9:2]==0) || (counter_x[9:2]==H_DRAW_AREA/4-1) || (counter_y[8:2]==0) || (WIN_ONLY && counter_y[8:2]==V_DRAW_AREA/4-1);
     always @(posedge clk)
         draw_paddle <= (counter_x>=paddle_x) && (counter_x<paddle_x+PADDLE_WIDTH) && (counter_y>=V_DRAW_AREA-9'd46) && (counter_y<V_DRAW_AREA-9'd30);
 
@@ -55,31 +57,16 @@ module breakout_playfield (
     wire [3:0] brick_y_l = brick_yo[3:0];
     wire [9:0] brick_a = {brick_y_h, brick_x_h};  // 32x32 address space
 
-    // On every reset, sweep all 1024 SRAM cells to 0 before the scan-based restore.
-    // This prevents the IHP SRAM's unknown power-on state from showing phantom bricks.
-    reg        clr_done;
-    reg  [9:0] clr_addr;
-    wire       clr_busy = !clr_done;
+    // Address by the live raster cell: read for display/collision, write on restore/hit.
+    wire [9:0] sram_addr = brick_a;
 
-    always @(posedge clk)
-        if (!rst_ni) begin
-            clr_done <= 1'b0;
-            clr_addr <= 10'd0;
-        end else if (!clr_done) begin
-            if (&clr_addr) clr_done <= 1'b1;  // all 1024 cells written
-            clr_addr <= clr_addr + 10'd1;
-        end
+    // Restore paints the wall as the raster scans; a hit clears one cell.
+    wire sram_wen = restore_brickwall | brick_hit_now;
 
-    // During clear: drive SRAM with sequential address; otherwise use brick grid address
-    wire [9:0] sram_addr = clr_busy ? clr_addr : brick_a;
-
-    // Write control: clear takes priority (writes 0), then scan-based restore, then hit clears
-    wire sram_wen = clr_busy | brick_hit_now | restore_brickwall;
-    wire sram_din0 = clr_busy ? 1'b0
-        : (restore_brickwall
-            ? (brick_x_h < BRICK_COLS[4:0] & brick_y_h < BRICK_ROWS[4:0]
-               & counter_y < BRICK_BOTTOM_LIMIT[8:0])
-            : 1'b0);
+    // Restore writes 1 where a brick belongs, 0 elsewhere; a hit writes 0.
+    wire sram_din0 = restore_brickwall
+        & (brick_x_h < BRICK_COLS[4:0]) & (brick_y_h < BRICK_ROWS[4:0])
+        & (counter_y < BRICK_BOTTOM_LIMIT[8:0]);
 
     wire [31:0] brick_dout;
 
@@ -102,7 +89,7 @@ module breakout_playfield (
 
     reg brick_body;
     always @(posedge clk) brick_body <= |brick_y_l[3:1] && |brick_x_l[4:1];
-    // Suppress during clear (SRAM being zeroed) and restore (bricks being written).
-    assign draw_brick = !clr_busy & !restore_brickwall & brick_present & brick_body;
+    // Shown live during restore via SRAM write-through, so the wall is visible while reset is held.
+    assign draw_brick = brick_present & brick_body;
 
 endmodule
